@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spec to API Contract"
+  short_description: "Derive API contracts from accepted specifications"
+  default_prompt: "Use $spec-to-api-contract to derive and validate the API contract for this accepted change."

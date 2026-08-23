@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+change_name="${1:?Usage: ./scripts/archive-check.sh <change-name>}"
+if [[ ! "$change_name" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+  echo "Invalid change name: $change_name" >&2
+  exit 1
+fi
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+python3 scripts/spec-approval.py check-change "$change_name"
+change_dir="openspec/changes/${change_name}"
+tasks_file="${change_dir}/tasks.md"
+report_file="${change_dir}/verification-report.md"
+
+for required in "$change_dir" "$tasks_file" "$report_file"; do
+  if [[ ! -e "$required" ]]; then
+    echo "Archive blocked: missing $required" >&2
+    exit 1
+  fi
+done
+
+if grep -Eq '^[[:space:]]*-[[:space:]]+\[[[:space:]]\]' "$tasks_file"; then
+  echo "Archive blocked: incomplete tasks remain." >&2
+  exit 1
+fi
+
+pass_count="$(grep -c '^Final status: PASS$' "$report_file" || true)"
+if [[ "$pass_count" -ne 1 ]]; then
+  echo "Archive blocked: the report must contain exactly one 'Final status: PASS'." >&2
+  exit 1
+fi
+
+openspec validate "$change_name" --type change --strict
+./scripts/verify.sh
+./scripts/verify-delivery.sh "$change_name"

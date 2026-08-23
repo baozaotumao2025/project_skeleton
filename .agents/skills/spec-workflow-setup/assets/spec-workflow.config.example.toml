@@ -1,0 +1,22 @@
+version = 1
+
+[paths]
+backend = "backend"
+frontend = "frontend"
+
+[commands]
+backend_test = "uv run pytest"
+backend_lint = "uv run ruff check ."
+backend_typecheck = "uv run mypy src"
+frontend_test = "pnpm test"
+frontend_lint = "pnpm lint"
+frontend_typecheck = "pnpm typecheck"
+frontend_build = "pnpm build"
+
+[delivery]
+compose_file = "compose.yaml"
+backend_service = "backend"
+frontend_url = "http://localhost:8080"
+health_path = "/api/v1/health"
+health_key = "status"
+health_value = "ok"

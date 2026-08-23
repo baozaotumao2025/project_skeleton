@@ -1,0 +1,32 @@
+[project]
+name = "monolith-template"
+
+[frontend]
+framework = "react"
+framework_version = "19.1.0"
+vite_version = "7.1.0"
+language = "typescript"
+package_manager = "pnpm"
+node_version = "22"
+
+[backend]
+python_version = "3.12"
+dependency_manager = "uv"
+
+[api]
+prefix = "/api/v1"
+
+[persistence]
+adapter = "sqlite"
+mode = "sync"
+migration_tool = "alembic"
+provisioning = "embedded"
+
+[quality]
+lint = true
+type_check = true
+unit_test = true
+integration_test = true
+
+[container]
+enabled = true

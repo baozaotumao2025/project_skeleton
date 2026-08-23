@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+change_name="${1:-baseline}"
+if [[ ! "$change_name" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then
+  echo "Invalid change name: $change_name" >&2
+  exit 1
+fi
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+if [[ "$change_name" != "baseline" ]]; then
+  python3 scripts/spec-approval.py check-change "$change_name"
+fi
+compose_project="delivery_${change_name//-/_}"
+
+cleanup() {
+  status=$?
+  trap - EXIT
+  if [[ "$status" -ne 0 ]]; then
+    docker compose -f "@@COMPOSE_FILE@@" -p "$compose_project" ps --all || true
+    echo "Delivery failed. Container logs are not dumped automatically because they may contain secrets; inspect them locally with appropriate redaction." >&2
+  fi
+  docker compose -f "@@COMPOSE_FILE@@" -p "$compose_project" down --volumes --remove-orphans || true
+  exit "$status"
+}
+trap cleanup EXIT
+
+docker compose -f "@@COMPOSE_FILE@@" -p "$compose_project" up --build --detach
+
+if [[ ! -x scripts/verify-secrets.sh ]]; then
+  echo "Secret delivery entrypoint is missing or not executable." >&2
+  exit 1
+fi
+image_args=()
+while IFS= read -r image_id; do
+  [[ -n "$image_id" ]] && image_args+=("$image_id")
+done < <(docker compose -f "@@COMPOSE_FILE@@" -p "$compose_project" images --quiet | sort -u)
+[[ "${#image_args[@]}" -gt 0 ]] || { echo "No delivery images found for secret scan." >&2; exit 1; }
+./scripts/verify-secrets.sh "${image_args[@]}"
+
+if [[ -n "${DELIVERY_FRONTEND_URL:-}" ]]; then
+  frontend_url="$DELIVERY_FRONTEND_URL"
+else
+  frontend_port="$(docker compose -f "@@COMPOSE_FILE@@" -p "$compose_project" port frontend 80 | awk -F: 'END {print $NF}')"
+  [[ "$frontend_port" =~ ^[0-9]+$ ]] || { echo "Unable to resolve frontend port." >&2; exit 1; }
+  frontend_url="http://localhost:${frontend_port}"
+fi
+health_url="${frontend_url}@@HEALTH_PATH@@"
+
+ready=false
+for _ in {1..60}; do
+  if ! docker compose -f "@@COMPOSE_FILE@@" -p "$compose_project" \
+    ps --status running --services | grep -qx "@@BACKEND_SERVICE@@"; then
+    echo "Delivery check failed: backend container exited before becoming ready." >&2
+    exit 1
+  fi
+  if curl --connect-timeout 1 --max-time 2 --fail --silent "$health_url" 2>/dev/null \
+    | grep -Eq '"@@HEALTH_KEY@@"[[:space:]]*:[[:space:]]*"@@HEALTH_VALUE@@"'; then
+    ready=true
+    break
+  fi
+  sleep 1
+done
+
+if [[ "$ready" != true ]]; then
+  echo "Delivery check failed: $health_url was not ready after 60 attempts." >&2
+  exit 1
+fi
+
+curl --fail --silent --show-error "$frontend_url/" >/dev/null
+curl --fail --silent --show-error "$health_url" \
+  | grep -Eq '"@@HEALTH_KEY@@"[[:space:]]*:[[:space:]]*"@@HEALTH_VALUE@@"'
+
+echo "Delivery baseline passed for change: $change_name"

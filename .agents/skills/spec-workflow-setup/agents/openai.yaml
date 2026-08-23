@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spec Workflow Setup"
+  short_description: "Install a project-local OpenSpec workflow"
+  default_prompt: "Install or verify the reusable OpenSpec workflow in this project."

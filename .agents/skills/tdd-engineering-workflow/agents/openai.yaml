@@ -1,0 +1,4 @@
+interface:
+  display_name: "TDD Engineering Workflow"
+  short_description: "Implement accepted changes with scoped TDD and layered test evidence"
+  default_prompt: "Use $tdd-engineering-workflow to implement this accepted change test-first and produce all required functional, regression, boundary, smoke, and end-to-end evidence without changing scope."

@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+
+openspec validate --specs --strict
+openspec validate --changes --strict
+
+(
+  cd "@@BACKEND_DIR@@"
+  @@BACKEND_TEST@@
+  @@BACKEND_LINT@@
+  @@BACKEND_TYPECHECK@@
+)
+
+(
+  cd "@@FRONTEND_DIR@@"
+  @@FRONTEND_TEST@@
+  @@FRONTEND_LINT@@
+  @@FRONTEND_TYPECHECK@@
+  @@FRONTEND_BUILD@@
+)
+
+if [[ ! -x scripts/verify-secrets.sh ]]; then
+  echo "Secret delivery entrypoint is missing or not executable." >&2
+  exit 1
+fi
+./scripts/verify-secrets.sh
+
+if find openspec/changes -mindepth 2 -maxdepth 2 -type d -name contracts \
+  -print -quit | grep -q .; then
+  if [[ ! -x scripts/check-contracts.sh ]]; then
+    echo "Contract artifacts exist, but scripts/check-contracts.sh is missing or not executable." >&2
+    exit 1
+  fi
+  ./scripts/check-contracts.sh
+fi

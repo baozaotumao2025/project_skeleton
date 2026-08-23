@@ -1,0 +1,203 @@
+#!/usr/bin/env python3
+"""Human approval gates for requirement sources and OpenSpec changes."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import hmac
+import os
+import re
+import shlex
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+APPROVAL_ROOT = ".bootstrap/approvals"
+CHANGE_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+TASK_CHECKBOX = re.compile(rb"(?m)^(\s*-\s+\[)[ xX](\])")
+
+
+class ApprovalError(RuntimeError):
+    pass
+
+
+def safe_files(root: Path, relative: Path, *, markdown_only: bool) -> list[Path]:
+    if relative.is_absolute() or ".." in relative.parts or relative in (Path(""), Path(".")):
+        raise ApprovalError("target must be a project-relative path without '..'")
+    target = root / relative
+    if target.is_symlink():
+        raise ApprovalError("approval target cannot be a symlink")
+    if target.is_file():
+        candidates = [target]
+    elif target.is_dir():
+        entries = list(target.rglob("*"))
+        if any(path.is_symlink() for path in entries):
+            raise ApprovalError("approval target cannot contain symlinks")
+        candidates = sorted(path for path in entries if path.is_file())
+    else:
+        raise ApprovalError(f"approval target does not exist: {relative.as_posix()}")
+    if markdown_only:
+        candidates = [path for path in candidates if path.suffix.lower() == ".md"]
+    if not candidates:
+        raise ApprovalError(f"no approvable files found under: {relative.as_posix()}")
+    return candidates
+
+
+def source_target(value: str) -> tuple[Path, list[Path]]:
+    relative = Path(value)
+    return relative, safe_files(REPO_ROOT, relative, markdown_only=True)
+
+
+def change_target(value: str) -> tuple[Path, list[Path]]:
+    if not CHANGE_NAME.fullmatch(value):
+        raise ApprovalError(f"invalid change name: {value}")
+    relative = Path("openspec/changes") / value
+    files = [
+        path
+        for path in safe_files(REPO_ROOT, relative, markdown_only=False)
+        if path.relative_to(REPO_ROOT).as_posix()
+        != f"openspec/changes/{value}/verification-report.md"
+    ]
+    if not files:
+        raise ApprovalError(f"change has no planning files: {value}")
+    return relative, files
+
+
+def normalized_bytes(path: Path, relative: Path) -> bytes:
+    data = path.read_bytes()
+    if path.relative_to(REPO_ROOT) == relative / "tasks.md":
+        data = TASK_CHECKBOX.sub(rb"\1 \2", data)
+    return data
+
+
+def digest(relative: Path, files: list[Path]) -> str:
+    result = hashlib.sha256()
+    for path in files:
+        name = path.relative_to(REPO_ROOT).as_posix()
+        result.update(name.encode("utf-8"))
+        result.update(b"\0")
+        result.update(normalized_bytes(path, relative))
+        result.update(b"\0")
+    return result.hexdigest()
+
+
+def approval_file(kind: str, value: str) -> Path:
+    if kind == "source":
+        key = hashlib.sha256(Path(value).as_posix().encode("utf-8")).hexdigest()[:16]
+        return REPO_ROOT / APPROVAL_ROOT / "sources" / f"{key}.sha256"
+    return REPO_ROOT / APPROVAL_ROOT / "changes" / f"{value}.sha256"
+
+
+def resolve(kind: str, value: str) -> tuple[Path, list[Path]]:
+    return source_target(value) if kind == "source" else change_target(value)
+
+
+def show_file(path: Path) -> bytes | None:
+    pager = os.environ.get("PAGER", "less -R")
+    try:
+        data = path.read_bytes()
+        content = data.decode("utf-8")
+        header = f"--- {path.relative_to(REPO_ROOT).as_posix()} ---\n"
+        result = subprocess.run(
+            shlex.split(pager), input=header + content, text=True, check=False
+        )
+        return data if result.returncode == 0 else None
+    except (OSError, ValueError, UnicodeDecodeError) as exc:
+        print(f"ERROR: cannot display {path}: {exc}", file=sys.stderr)
+        return None
+
+
+def edit_file(path: Path) -> bool:
+    editor = os.environ.get("EDITOR", "vi")
+    try:
+        return subprocess.run([*shlex.split(editor), str(path)], check=False).returncode == 0
+    except (OSError, ValueError) as exc:
+        print(f"ERROR: cannot start editor {editor!r}: {exc}", file=sys.stderr)
+        return False
+
+
+def approve(kind: str, value: str) -> int:
+    if not sys.stdin.isatty():
+        print("ERROR: approval requires an interactive human terminal", file=sys.stderr)
+        return 1
+    try:
+        relative, files = resolve(kind, value)
+    except ApprovalError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 2
+    approved_content: list[tuple[Path, bytes]] = []
+    for index, path in enumerate(files, 1):
+        while True:
+            print(f"Reviewing file {index}/{len(files)}: {path.relative_to(REPO_ROOT)}")
+            shown = show_file(path)
+            if shown is None:
+                return 1
+            choice = input("[a] Approve this file  [e] Edit this file  [r] Review again  [q] Quit: ").strip().lower()
+            if choice in {"a", "approve", "y", "yes"}:
+                if path.relative_to(REPO_ROOT) == relative / "tasks.md":
+                    shown = TASK_CHECKBOX.sub(rb"\1 \2", shown)
+                approved_content.append((path, shown))
+                break
+            if choice in {"e", "edit"}:
+                if not edit_file(path):
+                    return 1
+                continue
+            if choice in {"r", "review"}:
+                continue
+            print("ERROR: approval cancelled", file=sys.stderr)
+            return 1
+    reviewed = hashlib.sha256()
+    for path, content in approved_content:
+        reviewed.update(path.relative_to(REPO_ROOT).as_posix().encode("utf-8"))
+        reviewed.update(b"\0")
+        reviewed.update(content)
+        reviewed.update(b"\0")
+    try:
+        relative, files = resolve(kind, value)
+        current = digest(relative, files)
+        if not hmac.compare_digest(reviewed.hexdigest(), current):
+            raise ApprovalError("files changed during review; review them again")
+        target = approval_file(kind, value)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(current + "\n", encoding="utf-8")
+    except ApprovalError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(f"APPROVED: {kind} {value} ({current})")
+    return 0
+
+
+def check(kind: str, value: str) -> int:
+    try:
+        relative, files = resolve(kind, value)
+        current = digest(relative, files)
+        target = approval_file(kind, value)
+        approved = target.read_text(encoding="utf-8").strip() if target.is_file() else ""
+        if not hmac.compare_digest(approved, current):
+            raise ApprovalError(
+                f"{kind} approval is missing or stale; a human must run "
+                f"scripts/spec-approval.py approve-{kind} {value}"
+            )
+    except ApprovalError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        return 1
+    print(f"OK: approved {kind} is unchanged: {value}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "command",
+        choices=("approve-source", "check-source", "approve-change", "check-change"),
+    )
+    parser.add_argument("target")
+    args = parser.parse_args(argv)
+    action, kind = args.command.split("-", 1)
+    return approve(kind, args.target) if action == "approve" else check(kind, args.target)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

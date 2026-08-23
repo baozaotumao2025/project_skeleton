@@ -1,0 +1,4 @@
+interface:
+  display_name: "Secret Delivery Safety"
+  short_description: "Prevent secrets from entering source, frontend assets, or images"
+  default_prompt: "Audit secret boundaries and install project-local deterministic leak checks without reading real secret values."

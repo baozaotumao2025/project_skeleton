@@ -1,0 +1,4 @@
+interface:
+  display_name: "Project Documentation"
+  short_description: "Maintain durable docs from an approved change"
+  default_prompt: "Use $project-documentation to update only the durable project documentation affected by this approved, implemented change before delivery verification."

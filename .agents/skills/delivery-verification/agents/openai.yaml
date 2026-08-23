@@ -1,0 +1,4 @@
+interface:
+  display_name: "Delivery Verification"
+  short_description: "Verify contracts, behavior, builds, and delivery readiness"
+  default_prompt: "Use $delivery-verification to verify this change before it is archived or delivered."

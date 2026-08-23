@@ -1,0 +1,4 @@
+interface:
+  display_name: "Spec to Environment Contract"
+  short_description: "Derive safe environment and deployment contracts"
+  default_prompt: "Use $spec-to-environment-contract to derive the environment contract for this accepted change."
